@@ -1,0 +1,14 @@
+<header class="masthead">
+  <div class="shell masthead-inner">
+    <a class="brand" href="/" aria-label="{{ t('qott home') }}"><span class="brand-mark" aria-hidden="true">☎</span> qott<span class="brand-period">.</span></a>
+    <nav class="site-nav" aria-label="{{ t('Main navigation') }}">
+      {% if page != 'contact' %}<a class="text-link" href="/contact">{{ t('Contact') }}</a>{% endif %}
+      {% if not landing and not booth %}<a class="top-link" href="/dj">{{ t('DJ booth') }}</a>{% endif %}
+      <span class="languages" role="group" aria-label="{{ t('Language') }}">
+        <a href="?lang=pt" lang="pt-PT" hreflang="pt-PT" aria-label="Português" {% if language == 'pt' %}aria-current="true"{% endif %}>PT</a>
+        <a href="?lang=en" lang="en" hreflang="en" aria-label="English" {% if language == 'en' %}aria-current="true"{% endif %}>EN</a>
+      </span>
+    </nav>
+  </div>
+</header>
+{% if not landing %}<script type="application/json" id="translations">{{ client_messages | tojson }}</script>{% endif %}

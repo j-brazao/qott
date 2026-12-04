@@ -1,0 +1,26 @@
+services:
+  qott:
+    image: qott:1.3.1
+    build: .
+    restart: unless-stopped
+    env_file: ${QOTT_ENV_FILE:-.env}
+    volumes:
+      - ./data:/data
+    networks:
+      - ingress
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 192m
+    pids_limit: 64
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  ingress:
+    external: true
+    name: ${QOTT_INGRESS_NETWORK:-inventoryapp_default}
