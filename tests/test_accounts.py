@@ -27,6 +27,8 @@ class AccountsTest(unittest.TestCase):
         self.app = create_app()
         self.dj = self.app.test_client()
         self.guest = self.app.test_client()
+        self.dj.environ_base["HTTP_ORIGIN"] = "http://127.0.0.1:8080"
+        self.guest.environ_base["HTTP_ORIGIN"] = "http://127.0.0.1:8080"
         registration = self.dj.post("/api/dj/register", json={"name": "DJ", "email": EMAIL.upper(), "password": PASSWORD})
         self.assertEqual(registration.status_code, 201)
 
