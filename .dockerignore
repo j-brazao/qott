@@ -1,0 +1,12 @@
+**
+!Dockerfile
+!requirements.txt
+!app.py
+!i18n.py
+!mailer.py
+!spotify.py
+!schema.sql
+!static
+!static/**
+!templates
+!templates/**

@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="{{ html_language }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#110d16">
+  {% set titles = {'register': 'Create an account', 'forgot-password': 'Forgot your password?', 'reset-password': 'Reset your password', 'contact': 'Contact qott'} %}
+  <title>qott · {{ t(titles[page]) }}</title>
+  <link rel="stylesheet" href="{{ stylesheet_url }}">
+  <script src="/static/app.js" defer></script>
+</head>
+<body data-form="{{ page }}">
+  {% include 'header.html' %}
+  <main class="shell form-shell">
+    <section class="panel form-panel">
+      <h1>{{ t(titles[page]) }}</h1>
+      {% if page == 'forgot-password' %}
+      <p class="muted">{{ t('Enter the email you use for qott.') }}</p>
+      {% endif %}
+      <form id="standalone-form" class="stack">
+        {% if page in ('register', 'contact') %}
+        <label for="name">{{ t('Name') }}</label>
+        <input id="name" name="name" autocomplete="name" maxlength="80" required>
+        {% endif %}
+        {% if page != 'reset-password' %}
+        <label for="email">{{ t('Email') }}</label>
+        <input id="email" name="email" type="email" autocomplete="{{ 'email' if page == 'contact' else 'username' }}" maxlength="254" required>
+        {% endif %}
+        {% if page in ('register', 'reset-password') %}
+        <label for="password">{{ t('New password' if page == 'reset-password' else 'Password') }}</label>
+        <input id="password" name="password" type="password" autocomplete="new-password" minlength="6" maxlength="128" required aria-describedby="password-help">
+        <p id="password-help" class="muted small">{{ t('Use at least 6 characters.') }}</p>
+        {% endif %}
+        {% if page == 'contact' %}
+        <label for="message">{{ t('Message') }}</label>
+        <textarea id="message" name="message" rows="6" maxlength="3000" required></textarea>
+        <div hidden><label for="website">{{ t('Website') }}</label><input id="website" name="website" tabindex="-1" autocomplete="off"></div>
+        {% endif %}
+        {% set buttons = {'register': 'Create account', 'forgot-password': 'Send reset link', 'reset-password': 'Save new password', 'contact': 'Send message'} %}
+        <button class="primary">{{ t(buttons[page]) }}</button>
+      </form>
+      <p id="form-status" role="status" hidden></p>
+      {% if page != 'contact' %}
+      <div class="form-links">
+        <a class="text-link" href="/dj">{{ t('Back to sign in') }}</a>
+        {% if page == 'reset-password' %}<a class="text-link" href="/forgot-password">{{ t('Request another link') }}</a>{% endif %}
+      </div>
+      {% endif %}
+    </section>
+  </main>
+</body>
+</html>

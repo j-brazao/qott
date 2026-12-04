@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="{{ html_language }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#110d16">
+  <meta name="description" content="{{ t('Quando O Telefone Toca. Request a track from the dance floor.') }}">
+  <title>qott · Quando O Telefone Toca</title>
+  <link rel="stylesheet" href="{{ stylesheet_url }}">
+</head>
+<body>
+  {% include 'header.html' %}
+  <main class="shell landing">
+    <section class="hero landing-hero">
+      <div class="hero-content">
+        <h1>Quando O Telefone Toca</h1>
+        <p class="subtitle">{{ t('qott brings the radio request line to the dance floor. Guests request a track from their phones and the DJ sees it in the booth.') }}</p>
+        <a class="primary landing-cta" href="/dj">{{ t('Sign in or create an account') }}</a>
+      </div>
+      {% include 'record.html' %}
+    </section>
+    <div class="landing-guide">
+      <section>
+        <h2>{{ t('If you’re DJing') }}</h2>
+        <p>{{ t('Start a session and share its QR code with the room. Follow the queue live, mark tracks you’ve played, and switch to read-only when you want to pause requests.') }}</p>
+      </section>
+      <section>
+        <h2>{{ t('If you’re on the dance floor') }}</h2>
+        <p>{{ t('Scan the DJ’s QR code to join as a guest. Find a track on Spotify, send a request, or vote on what others want to hear.') }}</p>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

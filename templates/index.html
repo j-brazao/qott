@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="{{ html_language }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#110d16">
+  <meta name="description" content="{{ t('Quando O Telefone Toca. Request a track from the dance floor.') }}">
+  <title>qott · {{ t('DJ booth') if booth else 'Quando O Telefone Toca' }}</title>
+  <link rel="stylesheet" href="{{ stylesheet_url }}">
+  <script src="/static/app.js" defer></script>
+</head>
+<body data-booth="{{ 'true' if booth else 'false' }}" data-set="{{ set_id }}">
+  {% include 'header.html' %}
+  <main class="shell">
+    <div class="hero">
+      <div class="hero-content">
+        <p class="station">{{ t('Session control' if booth else 'Track requests') }}</p>
+        <h1>{{ t('DJ booth') if booth else 'Quando O Telefone Toca' }}</h1>
+        <p class="subtitle">{{ t('Manage the set and see what the dance floor wants to hear.' if booth else 'When the phone rings, the dance floor gets a say.') }}</p>
+      </div>
+      {% include 'record.html' %}
+    </div>
+    <p id="notice" class="notice" role="status" hidden></p>
+    {% if booth %}
+    <section class="panel login-panel" id="login-panel" hidden>
+      <h2>{{ t('Sign in') }}</h2>
+      <form id="login-form" class="stack">
+        <label for="email">{{ t('Email') }}</label>
+        <input id="email" type="email" name="email" autocomplete="username" maxlength="254" required>
+        <label for="password">{{ t('Password') }}</label>
+        <input id="password" type="password" name="password" autocomplete="current-password" minlength="6" maxlength="128" required>
+        <button class="primary">{{ t('Enter the booth') }}</button>
+      </form>
+      <div class="form-links">
+        <a class="text-link" href="/register">{{ t('Create an account') }}</a>
+        <a class="text-link" href="/forgot-password">{{ t('Forgot your password?') }}</a>
+      </div>
+    </section>
+    <div id="booth-panel" hidden>
+      <section class="panel booth-bar">
+        <form id="new-set-form">
+          <label for="set-title">{{ t('New set') }}</label>
+          <div class="input-row">
+            <input id="set-title" name="title" placeholder="{{ t('Set name') }}" maxlength="80" required>
+            <button class="primary">{{ t('Create set') }}</button>
+          </div>
+        </form>
+        <div class="booth-user">
+          <span id="dj-name"></span>
+          <button id="logout" type="button" class="quiet">{{ t('Sign out') }}</button>
+        </div>
+      </section>
+      <div class="booth-grid" id="booth-set" hidden>
+        <section class="panel stack">
+          <label for="set-history">{{ t('Set') }}</label>
+          <select id="set-history"></select>
+          <div id="modes" class="modes" role="group" aria-label="{{ t('Session mode') }}">
+            <button type="button" data-mode="open">{{ t('Open for requests') }}</button>
+            <button type="button" data-mode="readonly">{{ t('Open read-only') }}</button>
+            <button type="button" data-mode="closed">{{ t('Closed') }}</button>
+          </div>
+          <p id="mode-help" class="muted small"></p>
+        </section>
+        <section class="panel qr-panel">
+          <img id="qr" alt="{{ t('QR code for the audience request page') }}" width="104" height="104" hidden>
+          <div class="stack">
+            <h2>{{ t('Invite the room') }}</h2>
+            <a class="text-link" id="join-link" target="_blank" rel="noopener">{{ t('Open audience link') }}</a>
+            <a class="text-link" id="download-qr" download>{{ t('Download QR code') }}</a>
+          </div>
+        </section>
+      </div>
+    </div>
+    {% else %}
+    <section class="panel session-panel">
+      <div class="section-heading">
+        <h2 id="session-title">{{ t('Connecting…') }}</h2>
+        <span class="status" id="mode" hidden></span>
+      </div>
+      <p class="muted" id="session-help"></p>
+      <form id="search-form" role="search" hidden>
+        <label for="query">{{ t('Find a track on Spotify') }}</label>
+        <div class="input-row">
+          <input id="query" name="q" type="search" placeholder="{{ t('Track or artist') }}" autocomplete="off" minlength="2" maxlength="120" required>
+          <button class="primary">{{ t('Search') }}</button>
+        </div>
+      </form>
+      <div id="search-results" hidden>
+        <p class="search-caption" id="search-caption" role="status"></p>
+        <ul class="tracks" id="results"></ul>
+      </div>
+    </section>
+    {% endif %}
+    <section class="queue" id="queue" hidden>
+      <div class="section-heading">
+        <h2>{{ t('Request queue') }}</h2>
+        <span id="queue-count" class="muted small"></span>
+      </div>
+      <ul class="tracks" id="requests"></ul>
+      <p class="empty" id="empty" hidden>{{ t('No tracks in the queue yet.') }}</p>
+    </section>
+    {% if not booth %}<footer id="guest" class="muted small"></footer>{% endif %}
+  </main>
+</body>
+</html>
