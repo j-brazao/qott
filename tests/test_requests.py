@@ -24,6 +24,8 @@ class RequestsTest(unittest.TestCase):
         self.dj = self.app.test_client()
         self.alice = self.app.test_client()
         self.bob = self.app.test_client()
+        for client in (self.dj, self.alice, self.bob):
+            client.environ_base["HTTP_ORIGIN"] = "http://127.0.0.1:8080"
         self.assertEqual(self.dj.post("/api/dj/register", json={
             "name": "Test DJ", "email": "dj@example.com", "password": PASSWORD,
         }).status_code, 201)
@@ -32,7 +34,7 @@ class RequestsTest(unittest.TestCase):
         self.dj_url = "/api/dj/sets/" + self.set_id
         self.alice.get("/s/" + self.set_id)
         self.bob.get("/s/" + self.set_id)
-        self.assertEqual(self.alice.get("/api/state").json["session"]["mode"], "open")
+        self.assertEqual(self.alice.get("/api/state?set=" + self.set_id).json["session"]["mode"], "open")
 
     def selection(self, guest):
         response = guest.get(self.url + "/search?q=test")
@@ -43,36 +45,36 @@ class RequestsTest(unittest.TestCase):
         response = self.alice.post(self.url + "/requests", json={"selection": selection})
         self.assertEqual(response.status_code, 201)
         self.assertEqual(self.alice.post(self.url + "/requests", json={"selection": selection}).status_code, 429)
-        request = self.bob.get("/api/state").json["requests"][0]
+        request = self.bob.get("/api/state?set=" + self.set_id).json["requests"][0]
         self.assertEqual(request["own"], 0)
         endpoint = self.url + "/requests/" + str(request["id"])
         self.assertEqual(self.alice.post(endpoint + "/vote", json={"value": 1}).status_code, 403)
         self.assertEqual(self.bob.post(endpoint + "/withdraw", json={}).status_code, 403)
         for value in (1, -1, 0):
             self.assertEqual(self.bob.post(endpoint + "/vote", json={"value": value}).status_code, 200)
-            row = self.bob.get("/api/state").json["requests"][0]
+            row = self.bob.get("/api/state?set=" + self.set_id).json["requests"][0]
             self.assertEqual((row["up"], row["down"], row["my_vote"]), (int(value == 1), int(value == -1), value))
         self.assertEqual(self.alice.post(endpoint + "/withdraw", json={}).status_code, 200)
-        self.assertEqual(self.alice.get("/api/state").json["requests"], [])
+        self.assertEqual(self.alice.get("/api/state?set=" + self.set_id).json["requests"], [])
         self.assertEqual(self.alice.post(self.url + "/requests", json={"selection": selection}).status_code, 429)
         self.assertEqual(self.bob.post(self.url + "/requests", json={"selection": self.selection(self.bob)}).status_code, 201)
 
     def test_mode_guards_and_qr(self):
         selection = self.selection(self.alice)
         self.alice.post(self.url + "/requests", json={"selection": selection})
-        request_id = self.alice.get("/api/state").json["requests"][0]["id"]
+        request_id = self.alice.get("/api/state?set=" + self.set_id).json["requests"][0]["id"]
         endpoint = self.url + f"/requests/{request_id}"
         self.assertEqual(self.bob.get(self.dj_url + "/qr.png").status_code, 401)
         qr = self.dj.get(self.dj_url + "/qr.png")
         self.assertEqual(qr.mimetype, "image/png")
         self.assertTrue(qr.data.startswith(b"\x89PNG"))
         self.dj.post(self.dj_url + "/mode", json={"mode": "readonly"})
-        self.assertEqual(len(self.alice.get("/api/state").json["requests"]), 1)
+        self.assertEqual(len(self.alice.get("/api/state?set=" + self.set_id).json["requests"]), 1)
         self.assertEqual(self.bob.post(endpoint + "/vote", json={"value": 1}).status_code, 409)
         self.assertEqual(self.alice.post(endpoint + "/withdraw", json={}).status_code, 409)
         self.assertEqual(self.bob.get(self.url + "/search?q=test").status_code, 409)
         self.dj.post(self.dj_url + "/mode", json={"mode": "closed"})
-        self.assertEqual(self.alice.get("/api/state").json["requests"], [])
+        self.assertEqual(self.alice.get("/api/state?set=" + self.set_id).json["requests"], [])
         self.assertEqual(self.dj.post(self.dj_url + f"/requests/{request_id}", json={"status": "played"}).status_code, 200)
         self.assertEqual(self.dj.get("/api/dj/state").json["requests"][0]["status"], "played")
 
@@ -86,7 +88,7 @@ class RequestsTest(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(submit, range(2)))
         self.assertCountEqual(results, [201, 409])
-        rejected = clients[results.index(409)].get("/api/state").json
+        rejected = clients[results.index(409)].get("/api/state?set=" + self.set_id).json
         self.assertEqual(rejected["next_at"], 0)
         self.assertEqual(len(rejected["requests"]), 1)
 
@@ -127,6 +129,7 @@ class RequestsTest(unittest.TestCase):
 
     def test_concurrent_session_creation_keeps_one_open(self):
         other_client = self.app.test_client()
+        other_client.environ_base["HTTP_ORIGIN"] = "http://127.0.0.1:8080"
         self.assertEqual(other_client.post("/api/dj/login", json={
             "email": "dj@example.com", "password": PASSWORD,
         }).status_code, 200)
