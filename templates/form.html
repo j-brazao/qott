@@ -42,7 +42,7 @@
       <p id="form-status" role="status" hidden></p>
       {% if page != 'contact' %}
       <div class="form-links">
-        <a class="text-link" href="/dj">{{ t('Back to sign in') }}</a>
+        <a class="text-link" href="/dj">{{ t('Go to the DJ booth' if page == 'reset-password' else 'Back to sign in') }}</a>
         {% if page == 'reset-password' %}<a class="text-link" href="/forgot-password">{{ t('Request another link') }}</a>{% endif %}
       </div>
       {% endif %}

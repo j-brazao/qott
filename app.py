@@ -6,7 +6,7 @@ import secrets
 import sqlite3
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -18,6 +18,7 @@ from flask import Flask, abort, g, jsonify, render_template, request, send_file,
 from itsdangerous import BadData, URLSafeTimedSerializer
 from qrcode.image.pure import PyPNGImage
 from werkzeug.exceptions import HTTPException
+from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from i18n import CLIENT_PT, translate
@@ -27,6 +28,7 @@ from spotify import Spotify, SpotifyError
 
 ROOT = Path(__file__).parent
 COOLDOWN = 600
+MAX_QUEUED_REQUESTS = 100
 DJ_MAX_AGE = 12 * 60 * 60
 GUEST_MAX_AGE = 30 * 24 * 60 * 60
 MODES = ("open", "readonly", "closed")
@@ -65,8 +67,49 @@ class Budget:
             return 0
 
 
+class KeyedBudget:
+    def __init__(self, maximum, window, max_keys=4096):
+        self.maximum = maximum
+        self.window = window
+        self.max_keys = max_keys
+        self.buckets = OrderedDict()
+        self.lock = threading.Lock()
+
+    def take(self, key):
+        with self.lock:
+            now = time.monotonic()
+            events = self.buckets.get(key)
+            if events is None:
+                events = deque()
+                self.buckets[key] = events
+            else:
+                self.buckets.move_to_end(key)
+            while events and events[0] + self.window <= now:
+                events.popleft()
+            if len(events) >= self.maximum:
+                return int(events[0] + self.window - now) + 1
+            events.append(now)
+            while len(self.buckets) > self.max_keys:
+                self.buckets.popitem(last=False)
+            return 0
+
+    def clear(self, key):
+        with self.lock:
+            self.buckets.pop(key, None)
+
+
+def rate_limit(name, default):
+    value = int(os.environ.get(name, default))
+    if value < 1:
+        raise ValueError(f"{name} must be a positive integer")
+    return value
+
+
 def create_app():
     app = Flask(__name__)
+    trusted_proxies = int(os.environ.get("QOTT_TRUSTED_PROXIES", "0"))
+    if trusted_proxies > 0:
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=trusted_proxies, x_proto=0)
     stylesheet_version = hashlib.sha256((ROOT / "static/style.css").read_bytes()).hexdigest()[:12]
     app.config["MAX_CONTENT_LENGTH"] = 32768
     origin = os.environ.get("QOTT_ORIGIN", "http://127.0.0.1:8080").rstrip("/")
@@ -85,12 +128,22 @@ def create_app():
     spotify = Spotify()
     mail = Resend()
     missing_user_hash = generate_password_hash(secrets.token_urlsafe(24))
-    search_budget = Budget(90, 60)
+    search_budget = Budget(rate_limit("QOTT_SEARCHES_PER_MINUTE", 90), 60)
+    search_ip_budget = KeyedBudget(rate_limit("QOTT_SEARCHES_PER_IP_MINUTE", 60), 60)
+    search_guest_budget = KeyedBudget(15, 60)
     auth_budget = Budget(30, 60)
+    auth_ip_budget = KeyedBudget(10, 60)
+    login_email_budget = KeyedBudget(10, 300)
     auth_slots = threading.BoundedSemaphore(2)
     reset_budget = Budget(12, 60)
+    reset_ip_budget = KeyedBudget(5, 60)
+    reset_complete_ip_budget = KeyedBudget(10, 60)
     reset_mail = ThreadPoolExecutor(max_workers=2)
     contact_budget = Budget(8, 60)
+    contact_ip_budget = KeyedBudget(3, 60)
+    request_ip_budget = KeyedBudget(rate_limit("QOTT_REQUESTS_PER_IP_COOLDOWN", 60), COOLDOWN)
+    vote_ip_budget = KeyedBudget(rate_limit("QOTT_VOTES_PER_IP_MINUTE", 300), 60)
+    vote_guest_budget = KeyedBudget(30, 60)
 
     def db():
         if "db" not in g:
@@ -104,6 +157,16 @@ def create_app():
         connection = g.pop("db", None)
         if connection is not None:
             connection.close()
+
+    @contextmanager
+    def read():
+        connection = db()
+        connection.execute("BEGIN")
+        try:
+            yield connection
+        finally:
+            if connection.in_transaction:
+                connection.rollback()
 
     @contextmanager
     def write():
@@ -177,7 +240,14 @@ def create_app():
     @app.before_request
     def protect_writes():
         if request.method == "POST":
-            if request.headers.get("Origin", origin) != origin or request.headers.get("Sec-Fetch-Site") == "cross-site":
+            request_origin = request.headers.get("Origin")
+            fetch_site = request.headers.get("Sec-Fetch-Site")
+            if fetch_site == "cross-site":
+                abort(403, "Open qott directly to continue.")
+            if request_origin is not None:
+                if request_origin != origin:
+                    abort(403, "Open qott directly to continue.")
+            elif fetch_site != "same-origin":
                 abort(403, "Open qott directly to continue.")
             if not request.is_json:
                 abort(415, "Send a JSON request.")
@@ -197,6 +267,9 @@ def create_app():
         )
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+        if secure:
+            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
         return response
 
     @app.errorhandler(HTTPException)
@@ -273,11 +346,20 @@ def create_app():
         ).fetchall()
         return [dict(row) for row in results]
 
-    def require_dj():
+    def dj_session():
         claim = read_cookie("qott_dj", dj_signer, DJ_MAX_AGE)
-        if isinstance(claim, list) and len(claim) == 2:
+        if isinstance(claim, list) and len(claim) in (2, 3):
+            token = request.cookies["qott_dj"]
+            return claim[0], claim[1], hashlib.sha256(token.encode()).hexdigest()
+        return None
+
+    def require_dj():
+        session = dj_session()
+        if session:
             user = db().execute(
-                "SELECT id, name FROM users WHERE id = ? AND auth_version = ?", claim
+                """SELECT id, name FROM users WHERE id = ? AND auth_version = ?
+                   AND NOT EXISTS (SELECT 1 FROM revoked_dj_sessions WHERE token_hash = ?)""",
+                session,
             ).fetchone()
             if user:
                 return user
@@ -290,7 +372,8 @@ def create_app():
         return {key: row[key] for key in ("id", "title", "mode")}
 
     def sign_in(user_id, version):
-        return set_cookie(jsonify(ok=True), "qott_dj", dj_signer.dumps([user_id, version]), DJ_MAX_AGE)
+        claim = dj_signer.dumps([user_id, version, secrets.token_urlsafe(24)])
+        return set_cookie(jsonify(ok=True), "qott_dj", claim, DJ_MAX_AGE)
 
     def password_operation(operation, *args):
         if not auth_slots.acquire(blocking=False):
@@ -300,8 +383,17 @@ def create_app():
         finally:
             auth_slots.release()
 
+    def client_ip():
+        return request.remote_addr or "unknown"
+
     def throttle(budget, message):
         retry = budget.take()
+        if retry:
+            return jsonify(error=localize(message)), 429, {"Retry-After": str(retry)}
+        return None
+
+    def throttle_key(budget, key, message):
+        retry = budget.take(key)
         if retry:
             return jsonify(error=localize(message)), 429, {"Retry-After": str(retry)}
         return None
@@ -334,15 +426,17 @@ def create_app():
     @app.get("/api/state")
     def audience_state():
         set_id = request.args.get("set", "")
-        db().execute("BEGIN")
-        row = find_set(set_id) if set_id else current()
-        identity = guest()
-        state = {key: row[key] for key in ("id", "title", "mode")} if row else None
-        visible = row is not None and row["mode"] != "closed"
-        return jsonify(session=state, guest=identity[:12].upper(),
-                       requests=list_requests(row["id"], identity) if visible else [],
-                       next_at=next_request(row["id"], identity) if visible else 0,
-                       now=int(time.time()))
+        if not set_id:
+            abort(404, "This set could not be found.")
+        with read():
+            row = find_set(set_id)
+            identity = guest()
+            state = {key: row[key] for key in ("id", "title", "mode")}
+            visible = row["mode"] != "closed"
+            return jsonify(session=state, guest=identity[:12].upper(),
+                           requests=list_requests(row["id"], identity) if visible else [],
+                           next_at=next_request(row["id"], identity) if visible else 0,
+                           now=int(time.time()))
 
     @app.get("/api/sets/<set_id>/search")
     def search(set_id):
@@ -353,7 +447,10 @@ def create_app():
         query = " ".join(request.args.get("q", "").split())
         if not 2 <= len(query) <= 120:
             abort(400, "Enter between 2 and 120 characters.")
-        limit = throttle(search_budget, "Search is busy. Please try again shortly.")
+        message = "Search is busy. Please try again shortly."
+        limit = throttle_key(search_guest_budget, identity, message) or throttle_key(
+            search_ip_budget, client_ip(), message
+        ) or throttle(search_budget, message)
         if limit:
             return limit
         tracks = spotify.search(query)
@@ -382,6 +479,17 @@ def create_app():
                 (set_id, track["spotify_id"]),
             ).fetchone():
                 abort(409, "That track is already in the queue. Give it a thumbs up.")
+            queued_count = connection.execute(
+                "SELECT COUNT(*) FROM requests WHERE set_id = ? AND status = 'queued'",
+                (set_id,),
+            ).fetchone()[0]
+            if queued_count >= MAX_QUEUED_REQUESTS:
+                abort(409, "This queue is full right now.")
+            limit = throttle_key(
+                request_ip_budget, (client_ip(), set_id), "Too many requests from this connection. Try again shortly."
+            )
+            if limit:
+                return limit
             connection.execute(
                 """INSERT INTO requests(set_id, guest, created, spotify_id, title, artists, art)
                    VALUES (?, ?, ?, ?, ?, ?, ?)""",
@@ -422,6 +530,13 @@ def create_app():
             open_set(set_id)
             if queued_request(set_id, request_id)["guest"] == identity:
                 abort(403, "You can only vote on other guests’ requests.")
+            limit = throttle_key(
+                vote_guest_budget, (identity, set_id), "Too many votes. Try again shortly."
+            ) or throttle_key(
+                vote_ip_budget, (client_ip(), set_id), "Too many votes from this connection. Try again shortly."
+            )
+            if limit:
+                return limit
             if value:
                 connection.execute(
                     """INSERT INTO votes VALUES (?, ?, ?)
@@ -437,19 +552,28 @@ def create_app():
         payload = json_body()
         email = email_address(payload.get("email"))
         password = payload.get("password")
-        limit = throttle(auth_budget, "Too many sign-in attempts. Try again shortly.")
+        message = "Too many sign-in attempts. Try again shortly."
+        limit = throttle_key(auth_ip_budget, client_ip(), message)
+        if not limit and email:
+            limit = throttle_key(
+                login_email_budget, email, "Too many sign-in attempts. Try again shortly or reset your password."
+            )
+        limit = limit or throttle(auth_budget, message)
         if limit:
             return limit
         user = db().execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
         if valid_password(password):
             stored_hash = user["password_hash"] if user else missing_user_hash
             if password_operation(check_password_hash, stored_hash, password) and user:
+                login_email_budget.clear(email)
                 return sign_in(user["id"], user["auth_version"])
         return jsonify(error=localize("That email and password didn’t match.")), 401
 
     @app.post("/api/dj/register")
     def register():
-        limit = throttle(auth_budget, "Too many account requests. Try again shortly.")
+        limit = throttle_key(auth_ip_budget, client_ip(), "Too many account requests. Try again shortly.") or throttle(
+            auth_budget, "Too many account requests. Try again shortly."
+        )
         if limit:
             return limit
         payload = json_body()
@@ -481,7 +605,9 @@ def create_app():
             abort(400, "Enter a valid email address.")
         if not mail.configured:
             abort(503, "Password reset email is temporarily unavailable.")
-        limit = throttle(reset_budget, "Too many reset requests. Try again shortly.")
+        limit = throttle_key(reset_ip_budget, client_ip(), "Too many reset requests. Try again shortly.") or throttle(
+            reset_budget, "Too many reset requests. Try again shortly."
+        )
         if limit:
             return limit
         token = secrets.token_urlsafe(32)
@@ -508,7 +634,9 @@ def create_app():
 
     @app.post("/api/dj/reset-password")
     def reset_password():
-        limit = throttle(reset_budget, "Too many reset requests. Try again shortly.")
+        limit = throttle_key(
+            reset_complete_ip_budget, client_ip(), "Too many reset requests. Try again shortly."
+        )
         if limit:
             return limit
         payload = json_body()
@@ -518,7 +646,9 @@ def create_app():
         if not valid_password(password):
             abort(400, "Enter a password between 6 and 128 characters.")
         token_hash = hashlib.sha256(token.encode()).hexdigest()
-        lookup = "SELECT user_id FROM password_resets WHERE token_hash = ? AND expires > ?"
+        lookup = """SELECT users.id, users.email, users.auth_version
+                    FROM password_resets JOIN users ON users.id = password_resets.user_id
+                    WHERE token_hash = ? AND expires > ?"""
         if not db().execute(lookup, (token_hash, int(time.time()))).fetchone():
             abort(400, "This reset link is invalid or expired.")
         password_hash = password_operation(generate_password_hash, password)
@@ -528,10 +658,11 @@ def create_app():
                 abort(400, "This reset link is invalid or expired.")
             connection.execute(
                 "UPDATE users SET password_hash = ?, auth_version = auth_version + 1 WHERE id = ?",
-                (password_hash, user["user_id"]),
+                (password_hash, user["id"]),
             )
-            connection.execute("DELETE FROM password_resets WHERE user_id = ?", (user["user_id"],))
-        return jsonify(ok=True)
+            connection.execute("DELETE FROM password_resets WHERE user_id = ?", (user["id"],))
+        login_email_budget.clear(user["email"])
+        return sign_in(user["id"], user["auth_version"] + 1)
 
     @app.post("/api/contact")
     def contact():
@@ -543,7 +674,9 @@ def create_app():
             abort(400, "Enter your name and a valid email address.")
         if not isinstance(message, str) or not 1 <= len(message.strip()) <= 3000:
             abort(400, "Write a message up to 3,000 characters.")
-        limit = throttle(contact_budget, "Too many messages. Try again shortly.")
+        limit = throttle_key(contact_ip_budget, client_ip(), "Too many messages. Try again shortly.") or throttle(
+            contact_budget, "Too many messages. Try again shortly."
+        )
         if limit:
             return limit
         try:
@@ -557,22 +690,32 @@ def create_app():
 
     @app.post("/api/dj/logout")
     def logout():
+        session = dj_session()
+        if session:
+            now = int(time.time())
+            with write() as connection:
+                connection.execute("DELETE FROM revoked_dj_sessions WHERE expires <= ?", (now,))
+                connection.execute(
+                    """INSERT INTO revoked_dj_sessions(token_hash, expires) VALUES (?, ?)
+                       ON CONFLICT(token_hash) DO NOTHING""",
+                    (session[2], now + DJ_MAX_AGE),
+                )
         return set_cookie(jsonify(ok=True), "qott_dj", "", 0)
 
     @app.get("/api/dj/state")
     def booth_state():
         user = require_dj()
-        db().execute("BEGIN")
-        past = dj_sets(user["id"])
-        selected = request.args.get("set")
-        if selected:
-            row = owned_set(selected, user)
-        else:
-            active = next((item for item in past if item["mode"] == "open"), past[0] if past else None)
-            row = dict(active) if active else None
-        return jsonify(name=user["name"], session=row, sets=[dict(item) for item in past],
-                       requests=list_requests(row["id"]) if row else [],
-                       join_url=f"{origin}/s/{row['id']}" if row else None)
+        with read():
+            past = dj_sets(user["id"])
+            selected = request.args.get("set")
+            if selected:
+                row = owned_set(selected, user)
+            else:
+                active = next((item for item in past if item["mode"] == "open"), past[0] if past else None)
+                row = dict(active) if active else None
+            return jsonify(name=user["name"], session=row, sets=[dict(item) for item in past],
+                           requests=list_requests(row["id"]) if row else [],
+                           join_url=f"{origin}/s/{row['id']}" if row else None)
 
     @app.post("/api/dj/sets")
     def create_set():

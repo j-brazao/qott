@@ -351,7 +351,7 @@ if (formPage) {
       formStatus(t({
         "contact": "Your message was sent.",
         "forgot-password": "If an account uses that email, a reset link is on its way.",
-        "reset-password": "Your password was updated. You can now sign in.",
+        "reset-password": "Your password was updated and you’re signed in.",
       }[formPage]));
     }
   });
