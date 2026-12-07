@@ -13,6 +13,13 @@ CREATE TABLE IF NOT EXISTS password_resets (
     expires INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS revoked_dj_sessions (
+    token_hash TEXT PRIMARY KEY,
+    expires INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS revoked_dj_sessions_expiry ON revoked_dj_sessions(expires);
+
 CREATE TABLE IF NOT EXISTS sets (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,

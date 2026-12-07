@@ -4,6 +4,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from flask import request
+from itsdangerous import URLSafeTimedSerializer
+
 import app as qott_app
 from app import create_app
 
@@ -16,6 +19,10 @@ class SecurityHardeningTest(unittest.TestCase):
             "QOTT_ORIGIN": "https://qott.example.com",
             "QOTT_DATABASE": str(Path(directory) / "qott.sqlite3"),
             "QOTT_TRUSTED_PROXIES": "1",
+            "QOTT_SEARCHES_PER_MINUTE": "90",
+            "QOTT_SEARCHES_PER_IP_MINUTE": "60",
+            "QOTT_REQUESTS_PER_IP_COOLDOWN": "60",
+            "QOTT_VOTES_PER_IP_MINUTE": "300",
         }))
         self.track_counter = 0
 
@@ -69,7 +76,12 @@ class SecurityHardeningTest(unittest.TestCase):
         )
 
     def test_logout_revokes_dj_session_server_side(self):
-        # Copy the signed qott_dj cookie to a second client before logging out
+        other_device = self.app.test_client()
+        other_device.environ_base["HTTP_ORIGIN"] = "https://qott.example.com"
+        self.assertEqual(other_device.post(
+            "/api/dj/login", json={"email": "dj@example.com", "password": "123456"}
+        ).status_code, 200)
+
         stolen = self.app.test_client()
         stolen.environ_base["HTTP_ORIGIN"] = "https://qott.example.com"
         cookie = self.dj.get_cookie("qott_dj")
@@ -77,9 +89,37 @@ class SecurityHardeningTest(unittest.TestCase):
         stolen.set_cookie("qott_dj", cookie.value)
         self.assertEqual(stolen.get("/api/dj/state").status_code, 200)
 
-        # DJ logs out -> server increments auth_version -> stolen cookie immediately invalidated!
         self.assertEqual(self.dj.post("/api/dj/logout", json={}).status_code, 200)
         self.assertEqual(stolen.get("/api/dj/state").status_code, 401)
+        self.assertEqual(other_device.get("/api/dj/state").status_code, 200)
+
+    def test_existing_dj_cookie_works_until_signed_out(self):
+        signer = URLSafeTimedSerializer(os.environ["QOTT_SECRET_KEY"], salt="dj-account")
+        previous_cookie = signer.dumps([1, 0])
+        client = self.app.test_client()
+        client.environ_base["HTTP_ORIGIN"] = "https://qott.example.com"
+        client.set_cookie("qott_dj", previous_cookie)
+        self.assertEqual(client.get("/api/dj/state").status_code, 200)
+        self.assertEqual(client.post("/api/dj/logout", json={}).status_code, 200)
+        client.set_cookie("qott_dj", previous_cookie)
+        self.assertEqual(client.get("/api/dj/state").status_code, 401)
+
+    def test_proxy_trust_is_opt_in_and_only_uses_forwarded_ip(self):
+        proxied = create_app()
+        with patch.dict(os.environ):
+            del os.environ["QOTT_TRUSTED_PROXIES"]
+            direct = create_app()
+
+        def client_address():
+            return {"address": request.remote_addr, "host": request.host, "scheme": request.scheme}
+
+        headers = {"X-Forwarded-For": "203.0.113.10", "X-Forwarded-Host": "proxy.example.com",
+                   "X-Forwarded-Proto": "https"}
+        for app, address in ((direct, "127.0.0.1"), (proxied, "203.0.113.10")):
+            app.add_url_rule("/test-client-address", view_func=client_address)
+            self.assertEqual(app.test_client().get("/test-client-address", headers=headers).json, {
+                "address": address, "host": "localhost", "scheme": "http",
+            })
 
     def test_per_ip_rate_limit_isolates_attacker_from_legitimate_users(self):
         attacker = self.app.test_client()
@@ -109,8 +149,9 @@ class SecurityHardeningTest(unittest.TestCase):
         )
         self.assertEqual(ok.status_code, 200)
 
-    def test_cookie_clearing_guest_is_throttled_by_ip_and_queue_cap(self):
-        # Even if a guest clears cookies every time, per-IP request cap (6 per cooldown) blocks flooding
+    def test_configured_connection_ceiling_and_queue_cap(self):
+        with patch.dict(os.environ, {"QOTT_REQUESTS_PER_IP_COOLDOWN": "6"}):
+            self.app = create_app()
         for idx in range(6):
             fresh = self.app.test_client()
             fresh.environ_base["HTTP_ORIGIN"] = "https://qott.example.com"
@@ -138,7 +179,6 @@ class SecurityHardeningTest(unittest.TestCase):
         )
         self.assertEqual(throttled.status_code, 429)
 
-        # Queue cap enforcement (patch MAX_QUEUED_REQUESTS to 6 so next request from another IP hits 409)
         with patch.object(qott_app, "MAX_QUEUED_REQUESTS", 6):
             other = self.app.test_client()
             other.environ_base["HTTP_ORIGIN"] = "https://qott.example.com"
@@ -152,6 +192,35 @@ class SecurityHardeningTest(unittest.TestCase):
                 headers={"X-Forwarded-For": "198.51.100.88"},
             )
             self.assertEqual(full.status_code, 409)
+
+    def test_shared_venue_wifi_can_search_request_and_vote(self):
+        origin = "https://qott.example.com"
+        endpoint = f"/api/sets/{self.set_id}"
+        guests = [self.app.test_client() for _ in range(24)]
+        for index, guest in enumerate(guests):
+            guest.environ_base.update(HTTP_ORIGIN=origin, HTTP_X_FORWARDED_FOR="203.0.113.77")
+            for query in (f"song {index}", f"song {index} artist"):
+                search = guest.get(endpoint + "/search", query_string={"q": query})
+                self.assertEqual(search.status_code, 200)
+            track = search.json["tracks"][0]
+            self.assertEqual(guest.post(endpoint + "/requests", json={"selection": track["selection"]}).status_code, 201)
+        queued = guests[0].get("/api/state", query_string={"set": self.set_id}).json["requests"]
+        queued_ids = [item["id"] for item in queued]
+        self.assertEqual(len(queued_ids), len(guests))
+        for index, guest in enumerate(guests):
+            for offset in (1, 2):
+                request_id = queued_ids[(index + offset) % len(guests)]
+                vote = guest.post(f"{endpoint}/requests/{request_id}/vote", json={"value": 1})
+                self.assertEqual(vote.status_code, 200)
+
+    def test_vote_budgets_are_used_only_for_known_open_requests(self):
+        guest = self.app.test_client()
+        guest.environ_base["HTTP_ORIGIN"] = "https://qott.example.com"
+        with patch.object(qott_app.KeyedBudget, "take") as take:
+            for set_id in ("unknown-set", self.set_id):
+                response = guest.post(f"/api/sets/{set_id}/requests/1/vote", json={"value": 1})
+                self.assertEqual(response.status_code, 404)
+            take.assert_not_called()
 
     def test_security_headers_include_permissions_policy_and_hsts_on_https(self):
         resp = self.app.test_client().get("/")

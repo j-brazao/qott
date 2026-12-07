@@ -5,7 +5,7 @@ from pathlib import Path
 from queue import Queue
 from unittest.mock import patch
 
-from app import create_app
+from app import KeyedBudget, create_app
 
 
 PASSWORD = "a local test password"
@@ -41,10 +41,28 @@ class AccountsTest(unittest.TestCase):
         token = body.split("/reset-password?lang=en#", 1)[1].splitlines()[0]
         payload = {"token": token, "password": "a different password"}
         self.assertEqual(self.guest.post("/api/dj/reset-password", json=payload).status_code, 200)
+        self.assertEqual(self.guest.get("/api/dj/state").status_code, 200)
         self.assertEqual(self.guest.post("/api/dj/reset-password", json=payload).status_code, 400)
         self.assertEqual(self.dj.get("/api/dj/state").status_code, 401)
         self.assertEqual(self.dj.post("/api/dj/login", json={"email": EMAIL, "password": PASSWORD}).status_code, 401)
         self.assertEqual(self.dj.post("/api/dj/login", json={"email": EMAIL, "password": payload["password"]}).status_code, 200)
+
+    def test_reset_can_recover_from_account_login_throttling(self):
+        take = KeyedBudget.take
+
+        def account_is_throttled(budget, key):
+            return 120 if key == EMAIL else take(budget, key)
+
+        with patch.object(KeyedBudget, "take", account_is_throttled):
+            login = self.guest.post("/api/dj/login", json={"email": EMAIL, "password": PASSWORD})
+            self.assertEqual(login.status_code, 429)
+            self.assertIn("reset your password", login.json["error"])
+            self.assertEqual(self.guest.post("/api/dj/forgot-password", json={"email": EMAIL}).status_code, 200)
+            (_, _, body), _ = self.mail.get(timeout=2)
+            token = body.split("/reset-password?lang=en#", 1)[1].splitlines()[0]
+            reset = self.guest.post("/api/dj/reset-password", json={"token": token, "password": "newpass"})
+            self.assertEqual(reset.status_code, 200)
+            self.assertEqual(self.guest.get("/api/dj/state").status_code, 200)
 
     def test_contact_hides_recipient_and_uses_reply_to(self):
         self.assertNotIn(b"contact@example.com", self.guest.get("/contact").data)
