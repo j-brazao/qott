@@ -91,6 +91,9 @@ footer { margin-block: 1.35rem 2rem; }
 .text-link { color: var(--pink); font-size: .92rem; }
 .site-nav, .form-links, .booth-user { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; }
 .site-nav { justify-content: flex-end; }
+.github-link { display: inline-grid; place-items: center; width: 2.75rem; height: 2.75rem; border: 1px solid var(--line); border-radius: 50%; }
+.github-link:hover { border-color: var(--pink); }
+.github-link img { object-fit: contain; }
 .languages { display: inline-flex; gap: .15rem; align-items: center; border: 1px solid var(--line); border-radius: 100vw; padding: .18rem; }
 .languages a { color: var(--muted); font-size: .88rem; font-weight: 750; padding: .3rem .44rem; border-radius: 100vw; text-decoration: none; }
 .languages a:hover { color: var(--paper); }

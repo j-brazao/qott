@@ -8,6 +8,11 @@
         <a href="?lang=pt" lang="pt-PT" hreflang="pt-PT" aria-label="Português" {% if language == 'pt' %}aria-current="true"{% endif %}>PT</a>
         <a href="?lang=en" lang="en" hreflang="en" aria-label="English" {% if language == 'en' %}aria-current="true"{% endif %}>EN</a>
       </span>
+      {% if landing %}
+      <a class="github-link" href="https://github.com/j-brazao/qott" aria-label="qott · GitHub" title="GitHub">
+        <img src="{{ url_for('static', filename='github-mark.png') }}" width="20" height="20" alt="">
+      </a>
+      {% endif %}
     </nav>
   </div>
 </header>
