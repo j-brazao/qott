@@ -137,6 +137,7 @@ def create_app():
     auth_slots = threading.BoundedSemaphore(2)
     reset_budget = Budget(12, 60)
     reset_ip_budget = KeyedBudget(5, 60)
+    reset_complete_ip_budget = KeyedBudget(10, 60)
     reset_mail = ThreadPoolExecutor(max_workers=2)
     contact_budget = Budget(8, 60)
     contact_ip_budget = KeyedBudget(3, 60)
@@ -633,6 +634,11 @@ def create_app():
 
     @app.post("/api/dj/reset-password")
     def reset_password():
+        limit = throttle_key(
+            reset_complete_ip_budget, client_ip(), "Too many reset requests. Try again shortly."
+        )
+        if limit:
+            return limit
         payload = json_body()
         token, password = payload.get("token"), payload.get("password")
         if not isinstance(token, str) or len(token) != 43 or not token.isascii():

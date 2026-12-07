@@ -222,6 +222,33 @@ class SecurityHardeningTest(unittest.TestCase):
                 self.assertEqual(response.status_code, 404)
             take.assert_not_called()
 
+    def test_reset_password_has_independent_per_ip_throttle(self):
+        attacker = self.app.test_client()
+        attacker.environ_base["HTTP_ORIGIN"] = "https://qott.example.com"
+        for _ in range(10):
+            resp = attacker.post(
+                "/api/dj/reset-password",
+                json={"token": "x" * 43, "password": "newpassword"},
+                headers={"X-Forwarded-For": "203.0.113.55"},
+            )
+            self.assertEqual(resp.status_code, 400)
+        blocked = attacker.post(
+            "/api/dj/reset-password",
+            json={"token": "x" * 43, "password": "newpassword"},
+            headers={"X-Forwarded-For": "203.0.113.55"},
+        )
+        self.assertEqual(blocked.status_code, 429)
+
+        # Different IP is unaffected (and forgot-password throttle is separate)
+        other = self.app.test_client()
+        other.environ_base["HTTP_ORIGIN"] = "https://qott.example.com"
+        resp_other = other.post(
+            "/api/dj/reset-password",
+            json={"token": "x" * 43, "password": "newpassword"},
+            headers={"X-Forwarded-For": "198.51.100.55"},
+        )
+        self.assertEqual(resp_other.status_code, 400)
+
     def test_security_headers_include_permissions_policy_and_hsts_on_https(self):
         resp = self.app.test_client().get("/")
         self.assertEqual(resp.headers.get("Permissions-Policy"), "geolocation=(), microphone=(), camera=()")
