@@ -59,3 +59,5 @@ Keep the environment file and database across releases. Use SQLite’s online ba
 ## License
 
 qott is licensed under the [GNU General Public License, version 3](LICENSE).
+
+The [GitHub mark](https://brand.github.com/foundations/logo) is a GitHub trademark and identifies the link to the project repository.
